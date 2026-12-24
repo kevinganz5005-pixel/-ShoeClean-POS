@@ -73,6 +73,10 @@ class _MainPageState extends State<MainPage> {
   final TextEditingController phoneController = TextEditingController();
   final TextEditingController quantityController =
       TextEditingController(text: '1');
+  final TextEditingController searchController = TextEditingController();
+
+  String searchQuery = '';
+  String selectedStatusFilter = 'Semua';
 
   final List<ShoeService> services = const [
     ShoeService(
@@ -126,6 +130,31 @@ class _MainPageState extends State<MainPage> {
               item['status'] != 'Selesai' && item['status'] != 'Diambil',
         )
         .length;
+  }
+
+  List<Map<String, dynamic>> filterTransactions(
+    List<Map<String, dynamic>> transactions,
+  ) {
+    final query = searchQuery.trim().toLowerCase();
+
+    return transactions.where((item) {
+      final status = (item['status'] ?? 'Diproses').toString();
+      final matchesStatus =
+          selectedStatusFilter == 'Semua' || status == selectedStatusFilter;
+
+      if (!matchesStatus) return false;
+      if (query.isEmpty) return true;
+
+      final id = '${item['id'] ?? ''}'.toLowerCase();
+      final name = '${item['name'] ?? ''}'.toLowerCase();
+      final phone = '${item['phone'] ?? ''}'.toLowerCase();
+      final service = '${item['service'] ?? ''}'.toLowerCase();
+
+      return id.contains(query) ||
+          name.contains(query) ||
+          phone.contains(query) ||
+          service.contains(query);
+    }).toList();
   }
 
   DateTime parseDate(dynamic rawDate) {
@@ -412,11 +441,63 @@ class _MainPageState extends State<MainPage> {
     }
   }
 
+  Future<void> confirmDeleteTransaction(Map<String, dynamic> item) async {
+    final docId = (item['docId'] ?? item['id'] ?? '').toString();
+    final customerName = (item['name'] ?? 'pelanggan ini').toString();
+
+    final shouldDelete = await showDialog<bool>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: const Text('Hapus Transaksi?'),
+        content: Text(
+          'Transaksi atas nama "$customerName" akan dihapus permanen dari Firestore.',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(context, false),
+            child: const Text('Batal'),
+          ),
+          ElevatedButton(
+            onPressed: () => Navigator.pop(context, true),
+            style: ElevatedButton.styleFrom(
+              backgroundColor: Colors.red,
+              foregroundColor: Colors.white,
+            ),
+            child: const Text('Hapus'),
+          ),
+        ],
+      ),
+    );
+
+    if (shouldDelete != true) return;
+
+    try {
+      await transactionsRef.doc(docId).delete();
+
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('Transaksi berhasil dihapus.'),
+          backgroundColor: Colors.green,
+        ),
+      );
+    } catch (e) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text('Gagal menghapus transaksi: $e'),
+          backgroundColor: Colors.red,
+        ),
+      );
+    }
+  }
+
   @override
   void dispose() {
     nameController.dispose();
     phoneController.dispose();
     quantityController.dispose();
+    searchController.dispose();
     super.dispose();
   }
 
@@ -979,7 +1060,8 @@ class _MainPageState extends State<MainPage> {
           const SizedBox(height: 7),
 
           DropdownButtonFormField<String>(
-            value: paymentMethod,
+            key: ValueKey(paymentMethod),
+            initialValue: paymentMethod,
             decoration: const InputDecoration(
               filled: true,
               fillColor: Colors.white,
@@ -994,7 +1076,9 @@ class _MainPageState extends State<MainPage> {
                 )
                 .toList(),
             onChanged: (value) {
-              setState(() => paymentMethod = value!);
+              if (value != null) {
+                setState(() => paymentMethod = value);
+              }
             },
           ),
 
@@ -1228,6 +1312,9 @@ class _MainPageState extends State<MainPage> {
     List<Map<String, dynamic>> transactions,
     bool isLoading,
   ) {
+    final filtered = filterTransactions(transactions);
+    const filters = ['Semua', 'Diproses', 'Selesai', 'Diambil'];
+
     return Padding(
       padding: const EdgeInsets.all(18),
       child: Column(
@@ -1240,21 +1327,80 @@ class _MainPageState extends State<MainPage> {
               fontWeight: FontWeight.bold,
             ),
           ),
-          const SizedBox(height: 15),
+          const SizedBox(height: 12),
+          TextField(
+            controller: searchController,
+            onChanged: (value) {
+              setState(() {
+                searchQuery = value;
+              });
+            },
+            decoration: InputDecoration(
+              hintText: 'Cari nama, telepon, ID, atau layanan...',
+              prefixIcon: const Icon(Icons.search),
+              suffixIcon: searchQuery.isEmpty
+                  ? null
+                  : IconButton(
+                      icon: const Icon(Icons.close),
+                      onPressed: () {
+                        searchController.clear();
+                        setState(() {
+                          searchQuery = '';
+                        });
+                      },
+                    ),
+              filled: true,
+              fillColor: Colors.white,
+              border: OutlineInputBorder(
+                borderRadius: BorderRadius.circular(12),
+              ),
+              contentPadding: const EdgeInsets.symmetric(vertical: 12),
+            ),
+          ),
+          const SizedBox(height: 10),
+          SingleChildScrollView(
+            scrollDirection: Axis.horizontal,
+            child: Row(
+              children: filters.map((filter) {
+                final isSelected = selectedStatusFilter == filter;
+                return Padding(
+                  padding: const EdgeInsets.only(right: 8),
+                  child: ChoiceChip(
+                    label: Text(filter),
+                    selected: isSelected,
+                    selectedColor: primaryColor.withValues(alpha: 0.15),
+                    labelStyle: TextStyle(
+                      color: isSelected ? primaryColor : Colors.black87,
+                      fontWeight:
+                          isSelected ? FontWeight.bold : FontWeight.normal,
+                    ),
+                    onSelected: (_) {
+                      setState(() {
+                        selectedStatusFilter = filter;
+                      });
+                    },
+                  ),
+                );
+              }).toList(),
+            ),
+          ),
+          const SizedBox(height: 12),
           Expanded(
             child: isLoading
                 ? const Center(child: CircularProgressIndicator())
-                : transactions.isEmpty
-                    ? const Center(
+                : filtered.isEmpty
+                    ? Center(
                         child: Text(
-                          'Belum ada transaksi.',
-                          style: TextStyle(color: Colors.grey),
+                          transactions.isEmpty
+                              ? 'Belum ada transaksi.'
+                              : 'Transaksi tidak ditemukan.',
+                          style: const TextStyle(color: Colors.grey),
                         ),
                       )
                     : ListView.builder(
-                        itemCount: transactions.length,
+                        itemCount: filtered.length,
                         itemBuilder: (context, index) {
-                          final item = transactions[index];
+                          final item = filtered[index];
                           final docId =
                               (item['docId'] ?? item['id'] ?? '').toString();
                           final status =
@@ -1322,10 +1468,14 @@ class _MainPageState extends State<MainPage> {
                                           ),
                                           PopupMenuButton<String>(
                                             onSelected: (value) {
-                                              updateTransactionStatus(
-                                                docId,
-                                                value,
-                                              );
+                                              if (value == 'Hapus') {
+                                                confirmDeleteTransaction(item);
+                                              } else {
+                                                updateTransactionStatus(
+                                                  docId,
+                                                  value,
+                                                );
+                                              }
                                             },
                                             itemBuilder: (context) => const [
                                               PopupMenuItem(
@@ -1339,6 +1489,16 @@ class _MainPageState extends State<MainPage> {
                                               PopupMenuItem(
                                                 value: 'Diambil',
                                                 child: Text('Diambil'),
+                                              ),
+                                              PopupMenuDivider(),
+                                              PopupMenuItem(
+                                                value: 'Hapus',
+                                                child: Text(
+                                                  'Hapus Transaksi',
+                                                  style: TextStyle(
+                                                    color: Colors.red,
+                                                  ),
+                                                ),
                                               ),
                                             ],
                                             child: const Icon(Icons.more_vert),
