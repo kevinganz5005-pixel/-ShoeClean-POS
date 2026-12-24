@@ -1,7 +1,17 @@
-
+import 'package:cloud_firestore/cloud_firestore.dart';
+import 'package:firebase_core/firebase_core.dart';
 import 'package:flutter/material.dart';
+import 'package:pdf/pdf.dart';
+import 'package:pdf/widgets.dart' as pw;
+import 'package:printing/printing.dart';
 
-void main() {
+import 'firebase_options.dart';
+
+Future<void> main() async {
+  WidgetsFlutterBinding.ensureInitialized();
+  await Firebase.initializeApp(
+    options: DefaultFirebaseOptions.currentPlatform,
+  );
   runApp(const ShoeCleanApp());
 }
 
@@ -54,39 +64,39 @@ class MainPage extends StatefulWidget {
 
 class _MainPageState extends State<MainPage> {
   int selectedMenu = 0;
+  bool isSaving = false;
 
-  final TextEditingController nameController =
-      TextEditingController();
+  final CollectionReference<Map<String, dynamic>> transactionsRef =
+      FirebaseFirestore.instance.collection('transactions');
 
-  final TextEditingController phoneController =
-      TextEditingController();
-
+  final TextEditingController nameController = TextEditingController();
+  final TextEditingController phoneController = TextEditingController();
   final TextEditingController quantityController =
       TextEditingController(text: '1');
 
-  final List<ShoeService> services = [
-    const ShoeService(
+  final List<ShoeService> services = const [
+    ShoeService(
       name: 'Fast Cleaning',
       description: 'Pembersihan ringan sepatu',
       price: 25000,
       image:
           'https://images.unsplash.com/photo-1542291026-7eec264c27ff?w=700',
     ),
-    const ShoeService(
+    ShoeService(
       name: 'Deep Cleaning',
       description: 'Pembersihan menyeluruh',
       price: 40000,
       image:
           'https://images.unsplash.com/photo-1600185365483-26d7a4cc7519?w=700',
     ),
-    const ShoeService(
+    ShoeService(
       name: 'Unyellowing',
       description: 'Perawatan bagian sol sepatu',
       price: 50000,
       image:
           'https://images.unsplash.com/photo-1552346154-21d32810aba3?w=700',
     ),
-    const ShoeService(
+    ShoeService(
       name: 'Premium Cleaning',
       description: 'Perawatan sepatu premium',
       price: 60000,
@@ -98,25 +108,37 @@ class _MainPageState extends State<MainPage> {
   int selectedService = 0;
   String paymentMethod = 'Cash';
 
-  List<Map<String, dynamic>> transactions = [];
+  int get quantity => int.tryParse(quantityController.text) ?? 0;
 
-  int get quantity =>
-      int.tryParse(quantityController.text) ?? 0;
+  int get totalPrice => services[selectedService].price * quantity;
 
-  int get totalPrice =>
-      services[selectedService].price * quantity;
-
-  int get totalIncome {
-    return transactions.fold(
+  int calculateTotalIncome(List<Map<String, dynamic>> transactions) {
+    return transactions.fold<int>(
       0,
-      (sum, item) => sum + (item['total'] as int),
+      (sum, item) => sum + ((item['total'] as num?)?.toInt() ?? 0),
     );
   }
 
-  int get activeOrders {
-    return transactions.where(
-      (item) => item['status'] != 'Selesai',
-    ).length;
+  int countActiveOrders(List<Map<String, dynamic>> transactions) {
+    return transactions
+        .where(
+          (item) =>
+              item['status'] != 'Selesai' && item['status'] != 'Diambil',
+        )
+        .length;
+  }
+
+  DateTime parseDate(dynamic rawDate) {
+    if (rawDate is Timestamp) {
+      return rawDate.toDate();
+    }
+    if (rawDate is DateTime) {
+      return rawDate;
+    }
+    if (rawDate is String) {
+      return DateTime.tryParse(rawDate) ?? DateTime.now();
+    }
+    return DateTime.now();
   }
 
   String formatRupiah(int number) {
@@ -126,7 +148,176 @@ class _MainPageState extends State<MainPage> {
     )}';
   }
 
-  void saveTransaction() {
+  String twoDigits(int value) => value.toString().padLeft(2, '0');
+
+  Future<pw.Document> buildReceiptPdf(Map<String, dynamic> item) async {
+    final pdf = pw.Document();
+    final DateTime date = parseDate(item['date'] ?? item['createdAt']);
+    final int total = (item['total'] as num?)?.toInt() ?? 0;
+
+    final String tanggal = '${twoDigits(date.day)}/'
+        '${twoDigits(date.month)}/'
+        '${date.year}';
+    final String waktu = '${twoDigits(date.hour)}:'
+        '${twoDigits(date.minute)}';
+
+    pw.Widget pdfRow(String label, String value) {
+      return pw.Padding(
+        padding: const pw.EdgeInsets.symmetric(vertical: 2),
+        child: pw.Row(
+          crossAxisAlignment: pw.CrossAxisAlignment.start,
+          children: [
+            pw.Expanded(
+              child: pw.Text(
+                label,
+                style: const pw.TextStyle(
+                  fontSize: 9,
+                  color: PdfColors.grey700,
+                ),
+              ),
+            ),
+            pw.SizedBox(width: 8),
+            pw.Flexible(
+              child: pw.Text(
+                value,
+                textAlign: pw.TextAlign.right,
+                style: pw.TextStyle(
+                  fontSize: 9,
+                  fontWeight: pw.FontWeight.bold,
+                ),
+              ),
+            ),
+          ],
+        ),
+      );
+    }
+
+    pdf.addPage(
+      pw.Page(
+        pageFormat: PdfPageFormat.roll80,
+        margin: const pw.EdgeInsets.all(14),
+        build: (pw.Context context) {
+          return pw.Column(
+            crossAxisAlignment: pw.CrossAxisAlignment.stretch,
+            children: [
+              pw.Center(
+                child: pw.Text(
+                  'SHOECLEAN',
+                  style: pw.TextStyle(
+                    fontSize: 16,
+                    fontWeight: pw.FontWeight.bold,
+                    color: PdfColor.fromHex('#1769AA'),
+                  ),
+                ),
+              ),
+              pw.SizedBox(height: 2),
+              pw.Center(
+                child: pw.Text(
+                  'BUKTI PEMBAYARAN',
+                  style: const pw.TextStyle(fontSize: 9),
+                ),
+              ),
+              pw.SizedBox(height: 8),
+              pw.Divider(thickness: 0.7),
+              pdfRow('No. Transaksi', '${item['id'] ?? '-'}'),
+              pdfRow('Tanggal', tanggal),
+              pdfRow('Waktu', waktu),
+              pw.Divider(thickness: 0.7),
+              pdfRow('Pelanggan', '${item['name'] ?? '-'}'),
+              pdfRow('No. Telepon', '${item['phone'] ?? '-'}'),
+              pdfRow('Layanan', '${item['service'] ?? '-'}'),
+              pdfRow('Jumlah Sepatu', '${item['quantity'] ?? 0} pasang'),
+              pdfRow('Pembayaran', '${item['payment'] ?? '-'}'),
+              pw.Divider(thickness: 0.7),
+              pdfRow('Status', '${item['status'] ?? 'Diproses'}'),
+              pw.SizedBox(height: 10),
+              pw.Container(
+                padding: const pw.EdgeInsets.all(8),
+                decoration: pw.BoxDecoration(
+                  color: PdfColor.fromHex('#E3F2FD'),
+                  borderRadius: pw.BorderRadius.circular(6),
+                ),
+                child: pw.Column(
+                  children: [
+                    pw.Text(
+                      'TOTAL PEMBAYARAN',
+                      style: const pw.TextStyle(
+                        fontSize: 8,
+                        color: PdfColors.grey700,
+                      ),
+                    ),
+                    pw.SizedBox(height: 4),
+                    pw.Text(
+                      formatRupiah(total),
+                      style: pw.TextStyle(
+                        fontSize: 15,
+                        fontWeight: pw.FontWeight.bold,
+                        color: PdfColor.fromHex('#1769AA'),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              pw.SizedBox(height: 12),
+              pw.Center(
+                child: pw.Text(
+                  'Terima kasih telah menggunakan\nlayanan ShoeClean!',
+                  textAlign: pw.TextAlign.center,
+                  style: const pw.TextStyle(
+                    fontSize: 8,
+                    color: PdfColors.grey700,
+                  ),
+                ),
+              ),
+            ],
+          );
+        },
+      ),
+    );
+
+    return pdf;
+  }
+
+  Future<void> printReceiptPdf(Map<String, dynamic> item) async {
+    try {
+      final pdf = await buildReceiptPdf(item);
+      final id = '${item['id'] ?? 'ShoeClean'}';
+      await Printing.layoutPdf(
+        name: 'Struk_$id.pdf',
+        onLayout: (PdfPageFormat format) async => pdf.save(),
+      );
+    } catch (e) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text('Gagal mencetak PDF: $e'),
+          backgroundColor: Colors.red,
+        ),
+      );
+    }
+  }
+
+  Future<void> downloadReceiptPdf(Map<String, dynamic> item) async {
+    try {
+      final pdf = await buildReceiptPdf(item);
+      final bytes = await pdf.save();
+      final id = '${item['id'] ?? 'ShoeClean'}';
+      await Printing.sharePdf(
+        bytes: bytes,
+        filename: 'Struk_$id.pdf',
+      );
+    } catch (e) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text('Gagal mengunduh PDF: $e'),
+          backgroundColor: Colors.red,
+        ),
+      );
+    }
+  }
+
+  Future<void> saveTransaction() async {
     final name = nameController.text.trim();
     final phone = phoneController.text.trim();
 
@@ -139,9 +330,16 @@ class _MainPageState extends State<MainPage> {
       return;
     }
 
+    final now = DateTime.now();
+    final String transactionId = 'SC${now.millisecondsSinceEpoch}';
+
     setState(() {
-      transactions.insert(0, {
-        'id': 'SC${DateTime.now().millisecondsSinceEpoch}',
+      isSaving = true;
+    });
+
+    try {
+      await transactionsRef.doc(transactionId).set({
+        'id': transactionId,
         'name': name,
         'phone': phone,
         'service': services[selectedService].name,
@@ -149,24 +347,69 @@ class _MainPageState extends State<MainPage> {
         'total': totalPrice,
         'payment': paymentMethod,
         'status': 'Diproses',
-        'date': DateTime.now(),
+        'date': Timestamp.fromDate(now),
+        'createdAt': FieldValue.serverTimestamp(),
       });
 
-      nameController.clear();
-      phoneController.clear();
-      quantityController.text = '1';
-      selectedService = 0;
-      paymentMethod = 'Cash';
+      if (!mounted) return;
 
-      selectedMenu = 2;
-    });
+      setState(() {
+        nameController.clear();
+        phoneController.clear();
+        quantityController.text = '1';
+        selectedService = 0;
+        paymentMethod = 'Cash';
+        selectedMenu = 2;
+      });
 
-    ScaffoldMessenger.of(context).showSnackBar(
-      const SnackBar(
-        content: Text('Transaksi berhasil ditambahkan!'),
-        backgroundColor: Colors.green,
-      ),
-    );
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('Transaksi berhasil disimpan ke Firebase!'),
+          backgroundColor: Colors.green,
+        ),
+      );
+    } catch (e) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text('Gagal menyimpan transaksi: $e'),
+          backgroundColor: Colors.red,
+        ),
+      );
+    } finally {
+      if (mounted) {
+        setState(() {
+          isSaving = false;
+        });
+      }
+    }
+  }
+
+  Future<void> updateTransactionStatus(
+    String docId,
+    String newStatus,
+  ) async {
+    try {
+      await transactionsRef.doc(docId).update({
+        'status': newStatus,
+      });
+
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text('Status diperbarui menjadi $newStatus.'),
+          backgroundColor: Colors.green,
+        ),
+      );
+    } catch (e) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text('Gagal memperbarui status: $e'),
+          backgroundColor: Colors.red,
+        ),
+      );
+    }
   }
 
   @override
@@ -179,26 +422,18 @@ class _MainPageState extends State<MainPage> {
 
   @override
   Widget build(BuildContext context) {
-    final pages = [
-      dashboardPage(),
-      servicesPage(),
-      transactionPage(),
-      historyPage(),
-      reportPage(),
-    ];
-
     return Scaffold(
       appBar: AppBar(
         backgroundColor: Colors.white,
         elevation: 0,
-        title: Row(
+        title: const Row(
           children: [
-            const Icon(
+            Icon(
               Icons.cleaning_services,
               color: primaryColor,
             ),
-            const SizedBox(width: 10),
-            const Text(
+            SizedBox(width: 10),
+            Text(
               'ShoeClean',
               style: TextStyle(
                 fontWeight: FontWeight.bold,
@@ -207,8 +442,8 @@ class _MainPageState extends State<MainPage> {
             ),
           ],
         ),
-        actions: [
-          const Padding(
+        actions: const [
+          Padding(
             padding: EdgeInsets.only(right: 16),
             child: CircleAvatar(
               backgroundColor: Color(0xFFE3F2FD),
@@ -220,42 +455,81 @@ class _MainPageState extends State<MainPage> {
           ),
         ],
       ),
-
       body: SafeArea(
-        child: IndexedStack(
-          index: selectedMenu,
-          children: pages,
+        child: StreamBuilder<QuerySnapshot<Map<String, dynamic>>>(
+          stream: transactionsRef
+              .orderBy('createdAt', descending: true)
+              .snapshots(),
+          builder: (context, snapshot) {
+            if (snapshot.hasError) {
+              return Center(
+                child: Padding(
+                  padding: const EdgeInsets.all(24),
+                  child: Text(
+                    'Gagal memuat data dari Firestore:\n${snapshot.error}',
+                    textAlign: TextAlign.center,
+                    style: const TextStyle(color: Colors.red),
+                  ),
+                ),
+              );
+            }
+
+            final bool isLoading =
+                snapshot.connectionState == ConnectionState.waiting &&
+                    !snapshot.hasData;
+
+            final List<Map<String, dynamic>> transactions = snapshot.hasData
+                ? snapshot.data!.docs.map((doc) {
+                    final data = Map<String, dynamic>.from(doc.data());
+                    data['docId'] = doc.id;
+                    data['id'] = data['id'] ?? doc.id;
+                    return data;
+                  }).toList()
+                : [];
+
+            final pages = [
+              dashboardPage(transactions, isLoading),
+              servicesPage(),
+              transactionPage(),
+              historyPage(transactions, isLoading),
+              reportPage(transactions, isLoading),
+            ];
+
+            return IndexedStack(
+              index: selectedMenu,
+              children: pages,
+            );
+          },
         ),
       ),
-
       bottomNavigationBar: NavigationBar(
-  selectedIndex: selectedMenu,
-  backgroundColor: Colors.white,
-  onDestinationSelected: (index) {
-    setState(() {
-      selectedMenu = index;
-    });
-  },
-  destinations: const [
-    NavigationDestination(
-      icon: Icon(Icons.dashboard_outlined),
-      label: 'Dashboard',
-    ),
-    NavigationDestination(
-      icon: Icon(Icons.shopping_bag_outlined),
-      label: 'Layanan',
-    ),
-    NavigationDestination(
-      icon: Icon(Icons.point_of_sale_outlined),
-      label: 'Kasir',
-    ),
-    NavigationDestination(
-      icon: Icon(Icons.receipt_long_outlined),
-      label: 'Riwayat',
-    ),
-    NavigationDestination(
-      icon: Icon(Icons.bar_chart_outlined),
-      label: 'Laporan',
+        selectedIndex: selectedMenu,
+        backgroundColor: Colors.white,
+        onDestinationSelected: (index) {
+          setState(() {
+            selectedMenu = index;
+          });
+        },
+        destinations: const [
+          NavigationDestination(
+            icon: Icon(Icons.dashboard_outlined),
+            label: 'Dashboard',
+          ),
+          NavigationDestination(
+            icon: Icon(Icons.shopping_bag_outlined),
+            label: 'Layanan',
+          ),
+          NavigationDestination(
+            icon: Icon(Icons.point_of_sale_outlined),
+            label: 'Kasir',
+          ),
+          NavigationDestination(
+            icon: Icon(Icons.receipt_long_outlined),
+            label: 'Riwayat',
+          ),
+          NavigationDestination(
+            icon: Icon(Icons.bar_chart_outlined),
+            label: 'Laporan',
           ),
         ],
       ),
@@ -263,7 +537,13 @@ class _MainPageState extends State<MainPage> {
   }
 
   // DASHBOARD
-  Widget dashboardPage() {
+  Widget dashboardPage(
+    List<Map<String, dynamic>> transactions,
+    bool isLoading,
+  ) {
+    final totalIncome = calculateTotalIncome(transactions);
+    final activeOrders = countActiveOrders(transactions);
+
     return SingleChildScrollView(
       padding: const EdgeInsets.all(18),
       child: Column(
@@ -349,19 +629,19 @@ class _MainPageState extends State<MainPage> {
             children: [
               statisticCard(
                 'Pendapatan',
-                formatRupiah(totalIncome),
+                isLoading ? '...' : formatRupiah(totalIncome),
                 Icons.payments,
                 Colors.green,
               ),
               statisticCard(
                 'Transaksi',
-                '${transactions.length}',
+                isLoading ? '...' : '${transactions.length}',
                 Icons.receipt_long,
                 Colors.blue,
               ),
               statisticCard(
                 'Pesanan Aktif',
-                '$activeOrders',
+                isLoading ? '...' : '$activeOrders',
                 Icons.local_laundry_service,
                 Colors.orange,
               ),
@@ -413,48 +693,46 @@ class _MainPageState extends State<MainPage> {
   }
 
   // KARTU STATISTIK
-
-Widget statisticCard(
-  String title,
-  String value,
-  IconData icon,
-  Color color,
-) {
-  return Container(
-    width: double.infinity,
-    padding: const EdgeInsets.all(15),
-    decoration: BoxDecoration(
-      color: Colors.white,
-      borderRadius: BorderRadius.circular(16),
-    ),
-    child: Column(
-      mainAxisSize: MainAxisSize.min,
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        Icon(icon, color: color, size: 27),
-        const SizedBox(height: 12),
-        Text(
-          value,
-          style: const TextStyle(
-            fontSize: 17,
-            fontWeight: FontWeight.bold,
+  Widget statisticCard(
+    String title,
+    String value,
+    IconData icon,
+    Color color,
+  ) {
+    return Container(
+      width: double.infinity,
+      padding: const EdgeInsets.all(15),
+      decoration: BoxDecoration(
+        color: Colors.white,
+        borderRadius: BorderRadius.circular(16),
+      ),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Icon(icon, color: color, size: 27),
+          const SizedBox(height: 12),
+          Text(
+            value,
+            style: const TextStyle(
+              fontSize: 17,
+              fontWeight: FontWeight.bold,
+            ),
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
           ),
-          maxLines: 1,
-          overflow: TextOverflow.ellipsis,
-        ),
-        const SizedBox(height: 4),
-        Text(
-          title,
-          style: const TextStyle(
-            color: Colors.grey,
-            fontSize: 12,
+          const SizedBox(height: 4),
+          Text(
+            title,
+            style: const TextStyle(
+              color: Colors.grey,
+              fontSize: 12,
+            ),
           ),
-        ),
-      ],
-    ),
-  );
-}
-
+        ],
+      ),
+    );
+  }
 
   // KARTU LAYANAN DENGAN GAMBAR
   Widget serviceCard(ShoeService service, int index) {
@@ -534,7 +812,6 @@ Widget statisticCard(
             style: TextStyle(color: Colors.grey),
           ),
           const SizedBox(height: 20),
-
           ...List.generate(services.length, (index) {
             final service = services[index];
 
@@ -574,8 +851,7 @@ Widget statisticCard(
                         Text(service.description),
                         const SizedBox(height: 10),
                         Row(
-                          mainAxisAlignment:
-                              MainAxisAlignment.spaceBetween,
+                          mainAxisAlignment: MainAxisAlignment.spaceBetween,
                           children: [
                             Text(
                               formatRupiah(service.price),
@@ -760,9 +1036,20 @@ Widget statisticCard(
             width: double.infinity,
             height: 52,
             child: ElevatedButton.icon(
-              onPressed: saveTransaction,
-              icon: const Icon(Icons.save),
-              label: const Text('Simpan Transaksi'),
+              onPressed: isSaving ? null : saveTransaction,
+              icon: isSaving
+                  ? const SizedBox(
+                      width: 18,
+                      height: 18,
+                      child: CircularProgressIndicator(
+                        strokeWidth: 2,
+                        color: Colors.white,
+                      ),
+                    )
+                  : const Icon(Icons.save),
+              label: Text(
+                isSaving ? 'Menyimpan...' : 'Simpan Transaksi',
+              ),
               style: ElevatedButton.styleFrom(
                 backgroundColor: primaryColor,
                 foregroundColor: Colors.white,
@@ -774,21 +1061,16 @@ Widget statisticCard(
     );
   }
 
-
   // DETAIL TRANSAKSI DAN STRUK
   void showTransactionDetail(Map<String, dynamic> item) {
-    final DateTime date = item['date'] as DateTime;
+    final DateTime date = parseDate(item['date'] ?? item['createdAt']);
+    final int total = (item['total'] as num?)?.toInt() ?? 0;
 
-    String twoDigits(int value) =>
-        value.toString().padLeft(2, '0');
-
-    final String tanggal =
-        '${twoDigits(date.day)}/'
+    final String tanggal = '${twoDigits(date.day)}/'
         '${twoDigits(date.month)}/'
         '${date.year}';
 
-    final String waktu =
-        '${twoDigits(date.hour)}:'
+    final String waktu = '${twoDigits(date.hour)}:'
         '${twoDigits(date.minute)}';
 
     showDialog(
@@ -824,31 +1106,24 @@ Widget statisticCard(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
                 const Divider(),
-
-                receiptRow('No. Transaksi', item['id']),
+                receiptRow('No. Transaksi', '${item['id'] ?? '-'}'),
                 receiptRow('Tanggal', tanggal),
                 receiptRow('Waktu', waktu),
-
                 const Divider(),
-
-                receiptRow('Pelanggan', item['name']),
-                receiptRow('No. Telepon', item['phone']),
-                receiptRow('Layanan', item['service']),
+                receiptRow('Pelanggan', '${item['name'] ?? '-'}'),
+                receiptRow('No. Telepon', '${item['phone'] ?? '-'}'),
+                receiptRow('Layanan', '${item['service'] ?? '-'}'),
                 receiptRow(
                   'Jumlah Sepatu',
-                  '${item['quantity']} pasang',
+                  '${item['quantity'] ?? 0} pasang',
                 ),
-                receiptRow('Pembayaran', item['payment']),
-
+                receiptRow('Pembayaran', '${item['payment'] ?? '-'}'),
                 const Divider(),
-
                 receiptRow(
                   'Status',
-                  item['status'],
+                  '${item['status'] ?? 'Diproses'}',
                 ),
-
                 const SizedBox(height: 15),
-
                 Container(
                   padding: const EdgeInsets.all(14),
                   decoration: BoxDecoration(
@@ -866,7 +1141,7 @@ Widget statisticCard(
                       ),
                       const SizedBox(height: 7),
                       Text(
-                        formatRupiah(item['total']),
+                        formatRupiah(total),
                         style: const TextStyle(
                           fontSize: 23,
                           fontWeight: FontWeight.bold,
@@ -876,9 +1151,7 @@ Widget statisticCard(
                     ],
                   ),
                 ),
-
                 const SizedBox(height: 15),
-
                 const Center(
                   child: Text(
                     'Terima kasih telah menggunakan\n'
@@ -894,6 +1167,20 @@ Widget statisticCard(
             ),
           ),
           actions: [
+            TextButton.icon(
+              onPressed: () => downloadReceiptPdf(item),
+              icon: const Icon(Icons.download),
+              label: const Text('Download PDF'),
+            ),
+            ElevatedButton.icon(
+              onPressed: () => printReceiptPdf(item),
+              icon: const Icon(Icons.print),
+              label: const Text('Cetak'),
+              style: ElevatedButton.styleFrom(
+                backgroundColor: primaryColor,
+                foregroundColor: Colors.white,
+              ),
+            ),
             TextButton(
               onPressed: () => Navigator.pop(context),
               child: const Text('Tutup'),
@@ -936,9 +1223,11 @@ Widget statisticCard(
     );
   }
 
-
   // RIWAYAT TRANSAKSI
-  Widget historyPage() {
+  Widget historyPage(
+    List<Map<String, dynamic>> transactions,
+    bool isLoading,
+  ) {
     return Padding(
       padding: const EdgeInsets.all(18),
       child: Column(
@@ -952,86 +1241,118 @@ Widget statisticCard(
             ),
           ),
           const SizedBox(height: 15),
-
           Expanded(
-            child: transactions.isEmpty
-                ? const Center(
-                    child: Text(
-                      'Belum ada transaksi.',
-                      style: TextStyle(color: Colors.grey),
-                    ),
-                  )
-                : ListView.builder(
-                    itemCount: transactions.length,
-                    itemBuilder: (context, index) {
-                      final item = transactions[index];
+            child: isLoading
+                ? const Center(child: CircularProgressIndicator())
+                : transactions.isEmpty
+                    ? const Center(
+                        child: Text(
+                          'Belum ada transaksi.',
+                          style: TextStyle(color: Colors.grey),
+                        ),
+                      )
+                    : ListView.builder(
+                        itemCount: transactions.length,
+                        itemBuilder: (context, index) {
+                          final item = transactions[index];
+                          final docId =
+                              (item['docId'] ?? item['id'] ?? '').toString();
+                          final status =
+                              (item['status'] ?? 'Diproses').toString();
+                          final total = (item['total'] as num?)?.toInt() ?? 0;
 
-                      return Card(
-                        color: Colors.white,
-                        margin: const EdgeInsets.only(bottom: 12),
-                        child: Padding(
-                          padding: const EdgeInsets.all(12),
-                          child: Column(
-                            crossAxisAlignment:
-                                CrossAxisAlignment.start,
-                            children: [
-                              
-Row(
-  mainAxisAlignment: MainAxisAlignment.spaceBetween,
-  children: [
-    Text(
-      formatRupiah(item['total']),
-      style: const TextStyle(
-        fontWeight: FontWeight.bold,
-        color: primaryColor,
-      ),
-    ),
-
-    Row(
-      children: [
-        IconButton(
-          tooltip: 'Lihat detail dan struk',
-          icon: const Icon(
-            Icons.receipt_long,
-            color: primaryColor,
-          ),
-          onPressed: () {
-            showTransactionDetail(item);
-          },
-        ),
-
-        PopupMenuButton<String>(
-          onSelected: (value) {
-            setState(() {
-              item['status'] = value;
-            });
-          },
-          itemBuilder: (context) => [
-            const PopupMenuItem(
-              value: 'Diproses',
-              child: Text('Diproses'),
-            ),
-            const PopupMenuItem(
-              value: 'Selesai',
-              child: Text('Selesai'),
-            ),
-            const PopupMenuItem(
-              value: 'Diambil',
-              child: Text('Diambil'),
-            ),
-          ],
-          child: const Icon(Icons.more_vert),
+                          return Card(
+                            color: Colors.white,
+                            margin: const EdgeInsets.only(bottom: 12),
+                            child: Padding(
+                              padding: const EdgeInsets.all(12),
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  Row(
+                                    mainAxisAlignment:
+                                        MainAxisAlignment.spaceBetween,
+                                    children: [
+                                      Expanded(
+                                        child: Text(
+                                          '${item['name'] ?? '-'}',
+                                          style: const TextStyle(
+                                            fontWeight: FontWeight.bold,
+                                            fontSize: 15,
+                                          ),
+                                          overflow: TextOverflow.ellipsis,
+                                        ),
+                                      ),
+                                      statusBadge(status),
+                                    ],
+                                  ),
+                                  const SizedBox(height: 4),
+                                  Text(
+                                    '${item['service'] ?? '-'} • '
+                                    '${item['quantity'] ?? 0} pasang • '
+                                    '${item['payment'] ?? '-'}',
+                                    style: const TextStyle(
+                                      color: Colors.grey,
+                                      fontSize: 12,
+                                    ),
+                                  ),
+                                  const SizedBox(height: 8),
+                                  Row(
+                                    mainAxisAlignment:
+                                        MainAxisAlignment.spaceBetween,
+                                    children: [
+                                      Text(
+                                        formatRupiah(total),
+                                        style: const TextStyle(
+                                          fontWeight: FontWeight.bold,
+                                          color: primaryColor,
+                                        ),
+                                      ),
+                                      Row(
+                                        children: [
+                                          IconButton(
+                                            tooltip: 'Lihat detail dan struk',
+                                            icon: const Icon(
+                                              Icons.receipt_long,
+                                              color: primaryColor,
+                                            ),
+                                            onPressed: () {
+                                              showTransactionDetail(item);
+                                            },
+                                          ),
+                                          PopupMenuButton<String>(
+                                            onSelected: (value) {
+                                              updateTransactionStatus(
+                                                docId,
+                                                value,
+                                              );
+                                            },
+                                            itemBuilder: (context) => const [
+                                              PopupMenuItem(
+                                                value: 'Diproses',
+                                                child: Text('Diproses'),
+                                              ),
+                                              PopupMenuItem(
+                                                value: 'Selesai',
+                                                child: Text('Selesai'),
+                                              ),
+                                              PopupMenuItem(
+                                                value: 'Diambil',
+                                                child: Text('Diambil'),
+                                              ),
+                                            ],
+                                            child: const Icon(Icons.more_vert),
+                                          ),
+                                        ],
                                       ),
                                     ],
                                   ),
                                 ],
                               ),
-                            ],
-                          ),
-                        ),
-                      );
-                    },
-                  ),
+                            ),
+                          );
+                        },
+                      ),
           ),
         ],
       ),
@@ -1069,11 +1390,17 @@ Row(
   }
 
   // LAPORAN
-  Widget reportPage() {
-    final completed = transactions.where(
-      (item) => item['status'] == 'Selesai' ||
-          item['status'] == 'Diambil',
-    ).length;
+  Widget reportPage(
+    List<Map<String, dynamic>> transactions,
+    bool isLoading,
+  ) {
+    final totalIncome = calculateTotalIncome(transactions);
+    final completed = transactions
+        .where(
+          (item) =>
+              item['status'] == 'Selesai' || item['status'] == 'Diambil',
+        )
+        .length;
 
     return SingleChildScrollView(
       padding: const EdgeInsets.all(18),
@@ -1088,34 +1415,27 @@ Row(
             ),
           ),
           const SizedBox(height: 20),
-
           statisticCard(
             'Total Pendapatan',
-            formatRupiah(totalIncome),
+            isLoading ? '...' : formatRupiah(totalIncome),
             Icons.payments,
             Colors.green,
           ),
-
           const SizedBox(height: 12),
-
           statisticCard(
             'Total Transaksi',
-            '${transactions.length}',
+            isLoading ? '...' : '${transactions.length}',
             Icons.receipt,
             Colors.blue,
           ),
-
           const SizedBox(height: 12),
-
           statisticCard(
             'Pesanan Selesai / Diambil',
-            '$completed',
+            isLoading ? '...' : '$completed',
             Icons.check_circle,
             Colors.orange,
           ),
-
           const SizedBox(height: 20),
-
           const Text(
             'Ringkasan Layanan',
             style: TextStyle(
@@ -1123,13 +1443,11 @@ Row(
               fontWeight: FontWeight.bold,
             ),
           ),
-
           const SizedBox(height: 10),
-
           ...services.map((service) {
-            final count = transactions.where(
-              (item) => item['service'] == service.name,
-            ).length;
+            final count = transactions
+                .where((item) => item['service'] == service.name)
+                .length;
 
             return Card(
               color: Colors.white,
