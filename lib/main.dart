@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 import 'package:pdf/pdf.dart';
 import 'package:pdf/widgets.dart' as pw;
 import 'package:printing/printing.dart';
+import 'package:url_launcher/url_launcher.dart';
 
 import 'firebase_options.dart';
 
@@ -18,6 +19,7 @@ Future<void> main() async {
 // WARNA APLIKASI
 const Color primaryColor = Color(0xFF1769AA);
 const Color backgroundColor = Color(0xFFF4F7FB);
+const Color whatsappColor = Color(0xFF25D366);
 
 // MODEL LAYANAN
 class ShoeService {
@@ -206,6 +208,95 @@ class _MainPageState extends State<MainPage> {
 
   String formatDateShort(DateTime date) {
     return '${twoDigits(date.day)}/${twoDigits(date.month)}/${date.year}';
+  }
+
+  // NORMALISASI NOMOR WHATSAPP INDONESIA
+  String normalizePhoneForWhatsApp(String rawPhone) {
+    var digits = rawPhone.replaceAll(RegExp(r'[^0-9]'), '');
+    if (digits.startsWith('0')) {
+      digits = '62${digits.substring(1)}';
+    } else if (digits.startsWith('8')) {
+      digits = '62$digits';
+    }
+    return digits;
+  }
+
+  Future<void> openWhatsAppMessage(
+    Map<String, dynamic> item, {
+    required bool isCompletedNotice,
+  }) async {
+    final rawPhone = '${item['phone'] ?? ''}';
+    final waPhone = normalizePhoneForWhatsApp(rawPhone);
+
+    if (waPhone.length < 9) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('Nomor telepon pelanggan tidak valid untuk WhatsApp.'),
+          backgroundColor: Colors.red,
+        ),
+      );
+      return;
+    }
+
+    final DateTime date = parseDate(item['date'] ?? item['createdAt']);
+    final String tanggal = formatDateShort(date);
+    final String waktu = '${twoDigits(date.hour)}:${twoDigits(date.minute)}';
+    final int total = (item['total'] as num?)?.toInt() ?? 0;
+
+    final String message = isCompletedNotice
+        ? '''
+Halo Kak *${item['name'] ?? '-'}* 👋
+
+Kabar baik! Sepatu Anda di *ShoeClean* sudah *SELESAI* dicuci dan siap diambil.
+
+No. Transaksi: ${item['id'] ?? '-'}
+Layanan: ${item['service'] ?? '-'} (${item['quantity'] ?? 0} pasang)
+Total: *${formatRupiah(total)}*
+Pembayaran: ${item['payment'] ?? '-'}
+
+Silakan datang ke outlet kami untuk pengambilan. Terima kasih telah mempercayakan sepatu Anda kepada ShoeClean! 👟✨'''
+        : '''
+*SHOECLEAN - BUKTI PEMBAYARAN*
+------------------------------
+No. Transaksi : ${item['id'] ?? '-'}
+Tanggal       : $tanggal $waktu
+Pelanggan     : ${item['name'] ?? '-'}
+No. Telepon   : ${item['phone'] ?? '-'}
+Layanan       : ${item['service'] ?? '-'}
+Jumlah Sepatu : ${item['quantity'] ?? 0} pasang
+Pembayaran    : ${item['payment'] ?? '-'}
+Status        : ${item['status'] ?? 'Diproses'}
+------------------------------
+*TOTAL: ${formatRupiah(total)}*
+
+Terima kasih telah menggunakan layanan ShoeClean! 👟''';
+
+    final uri = Uri.parse(
+      'https://wa.me/$waPhone?text=${Uri.encodeComponent(message)}',
+    );
+
+    try {
+      final launched = await launchUrl(
+        uri,
+        mode: LaunchMode.externalApplication,
+      );
+      if (!launched && mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text('Tidak dapat membuka WhatsApp.'),
+            backgroundColor: Colors.red,
+          ),
+        );
+      }
+    } catch (e) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text('Gagal membuka WhatsApp: $e'),
+          backgroundColor: Colors.red,
+        ),
+      );
+    }
   }
 
   // GENERATOR STRUK PDF (80mm Thermal)
@@ -1664,7 +1755,7 @@ class _MainPageState extends State<MainPage> {
           content: SingleChildScrollView(
             child: Column(
               mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: CrossAxisAlignment.start,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
                 const Divider(),
                 receiptRow('No. Transaksi', '${item['id'] ?? '-'}'),
@@ -1712,7 +1803,33 @@ class _MainPageState extends State<MainPage> {
                     ],
                   ),
                 ),
-                const SizedBox(height: 15),
+                const SizedBox(height: 14),
+                ElevatedButton.icon(
+                  onPressed: () => openWhatsAppMessage(
+                    item,
+                    isCompletedNotice: false,
+                  ),
+                  icon: const Icon(Icons.chat),
+                  label: const Text('Kirim Struk via WhatsApp'),
+                  style: ElevatedButton.styleFrom(
+                    backgroundColor: whatsappColor,
+                    foregroundColor: Colors.white,
+                  ),
+                ),
+                const SizedBox(height: 8),
+                OutlinedButton.icon(
+                  onPressed: () => openWhatsAppMessage(
+                    item,
+                    isCompletedNotice: true,
+                  ),
+                  icon: const Icon(Icons.check_circle_outline),
+                  label: const Text('Notifikasi Sepatu Selesai (WA)'),
+                  style: OutlinedButton.styleFrom(
+                    foregroundColor: Colors.green.shade800,
+                    side: BorderSide(color: Colors.green.shade600),
+                  ),
+                ),
+                const SizedBox(height: 14),
                 const Center(
                   child: Text(
                     'Terima kasih telah menggunakan\n'
@@ -2033,6 +2150,54 @@ class _MainPageState extends State<MainPage> {
     );
   }
 
+  // BAR GRAFIK SEDERHANA
+  Widget progressBarRow({
+    required String label,
+    required String trailingText,
+    required double ratio,
+    required Color color,
+  }) {
+    final safeRatio = ratio.clamp(0.0, 1.0);
+    return Padding(
+      padding: const EdgeInsets.symmetric(vertical: 7),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+            children: [
+              Text(
+                label,
+                style: const TextStyle(
+                  fontWeight: FontWeight.w600,
+                  fontSize: 13,
+                ),
+              ),
+              Text(
+                trailingText,
+                style: TextStyle(
+                  color: color,
+                  fontWeight: FontWeight.bold,
+                  fontSize: 12,
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 6),
+          ClipRRect(
+            borderRadius: BorderRadius.circular(8),
+            child: LinearProgressIndicator(
+              value: safeRatio,
+              minHeight: 9,
+              backgroundColor: color.withValues(alpha: 0.12),
+              valueColor: AlwaysStoppedAnimation<Color>(color),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
   // LAPORAN
   Widget reportPage(
     List<Map<String, dynamic>> transactions,
@@ -2047,6 +2212,12 @@ class _MainPageState extends State<MainPage> {
         )
         .length;
     const periods = ['Semua', 'Hari Ini', '7 Hari', 'Bulan Ini'];
+    const paymentMethods = ['Cash', 'Transfer', 'QRIS'];
+    const paymentColors = {
+      'Cash': Colors.green,
+      'Transfer': Colors.blue,
+      'QRIS': Colors.purple,
+    };
 
     return SingleChildScrollView(
       padding: const EdgeInsets.all(18),
@@ -2136,37 +2307,74 @@ class _MainPageState extends State<MainPage> {
             Icons.check_circle,
             Colors.orange,
           ),
-          const SizedBox(height: 20),
+          const SizedBox(height: 22),
           const Text(
-            'Ringkasan Layanan',
+            'Grafik Pendapatan per Metode Bayar',
             style: TextStyle(
               fontSize: 18,
               fontWeight: FontWeight.bold,
             ),
           ),
           const SizedBox(height: 10),
-          ...services.map((service) {
-            final count = periodTx
-                .where((item) => item['service'] == service.name)
-                .length;
-
-            return Card(
+          Container(
+            width: double.infinity,
+            padding: const EdgeInsets.all(16),
+            decoration: BoxDecoration(
               color: Colors.white,
-              child: ListTile(
-                title: Text(service.name),
-                subtitle: Text(
-                  '${formatRupiah(service.price)} per sepatu',
-                ),
-                trailing: Text(
-                  '$count Pesanan',
-                  style: const TextStyle(
-                    fontWeight: FontWeight.bold,
-                    color: primaryColor,
-                  ),
-                ),
-              ),
-            );
-          }),
+              borderRadius: BorderRadius.circular(16),
+            ),
+            child: Column(
+              children: paymentMethods.map((method) {
+                final matched = periodTx
+                    .where((item) => item['payment'] == method)
+                    .toList();
+                final income = calculateTotalIncome(matched);
+                final ratio = totalIncome == 0 ? 0.0 : income / totalIncome;
+                final percent = (ratio * 100).round();
+
+                return progressBarRow(
+                  label: '$method (${matched.length}x)',
+                  trailingText: '${formatRupiah(income)} ($percent%)',
+                  ratio: ratio,
+                  color: paymentColors[method] ?? primaryColor,
+                );
+              }).toList(),
+            ),
+          ),
+          const SizedBox(height: 22),
+          const Text(
+            'Grafik Pendapatan per Layanan',
+            style: TextStyle(
+              fontSize: 18,
+              fontWeight: FontWeight.bold,
+            ),
+          ),
+          const SizedBox(height: 10),
+          Container(
+            width: double.infinity,
+            padding: const EdgeInsets.all(16),
+            decoration: BoxDecoration(
+              color: Colors.white,
+              borderRadius: BorderRadius.circular(16),
+            ),
+            child: Column(
+              children: services.map((service) {
+                final matched = periodTx
+                    .where((item) => item['service'] == service.name)
+                    .toList();
+                final income = calculateTotalIncome(matched);
+                final ratio = totalIncome == 0 ? 0.0 : income / totalIncome;
+                final percent = (ratio * 100).round();
+
+                return progressBarRow(
+                  label: '${service.name} (${matched.length} order)',
+                  trailingText: '${formatRupiah(income)} ($percent%)',
+                  ratio: ratio,
+                  color: primaryColor,
+                );
+              }).toList(),
+            ),
+          ),
         ],
       ),
     );
