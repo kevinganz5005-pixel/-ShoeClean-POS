@@ -179,16 +179,18 @@ class _MainPageState extends State<MainPage> {
 
   String twoDigits(int value) => value.toString().padLeft(2, '0');
 
+  String formatDateShort(DateTime date) {
+    return '${twoDigits(date.day)}/${twoDigits(date.month)}/${date.year}';
+  }
+
+  // GENERATOR STRUK PDF (80mm Thermal)
   Future<pw.Document> buildReceiptPdf(Map<String, dynamic> item) async {
     final pdf = pw.Document();
     final DateTime date = parseDate(item['date'] ?? item['createdAt']);
     final int total = (item['total'] as num?)?.toInt() ?? 0;
 
-    final String tanggal = '${twoDigits(date.day)}/'
-        '${twoDigits(date.month)}/'
-        '${date.year}';
-    final String waktu = '${twoDigits(date.hour)}:'
-        '${twoDigits(date.minute)}';
+    final String tanggal = formatDateShort(date);
+    final String waktu = '${twoDigits(date.hour)}:${twoDigits(date.minute)}';
 
     pw.Widget pdfRow(String label, String value) {
       return pw.Padding(
@@ -340,6 +342,244 @@ class _MainPageState extends State<MainPage> {
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
           content: Text('Gagal mengunduh PDF: $e'),
+          backgroundColor: Colors.red,
+        ),
+      );
+    }
+  }
+
+  // GENERATOR LAPORAN PENJUALAN PDF (A4)
+  Future<pw.Document> buildReportPdf(
+    List<Map<String, dynamic>> transactions,
+  ) async {
+    final pdf = pw.Document();
+    final now = DateTime.now();
+    final totalIncome = calculateTotalIncome(transactions);
+    final activeOrders = countActiveOrders(transactions);
+    final completedOrders = transactions
+        .where(
+          (item) =>
+              item['status'] == 'Selesai' || item['status'] == 'Diambil',
+        )
+        .length;
+
+    final serviceRows = services.map((service) {
+      final matched = transactions
+          .where((item) => item['service'] == service.name)
+          .toList();
+      final serviceIncome = calculateTotalIncome(matched);
+      return [
+        service.name,
+        formatRupiah(service.price),
+        '${matched.length} pesanan',
+        formatRupiah(serviceIncome),
+      ];
+    }).toList();
+
+    final txRows = transactions.map((item) {
+      final date = parseDate(item['date'] ?? item['createdAt']);
+      final total = (item['total'] as num?)?.toInt() ?? 0;
+      return [
+        formatDateShort(date),
+        '${item['name'] ?? '-'}',
+        '${item['service'] ?? '-'}',
+        '${item['quantity'] ?? 0}',
+        '${item['payment'] ?? '-'}',
+        '${item['status'] ?? 'Diproses'}',
+        formatRupiah(total),
+      ];
+    }).toList();
+
+    pw.Widget summaryBox(String label, String value) {
+      return pw.Expanded(
+        child: pw.Container(
+          padding: const pw.EdgeInsets.all(10),
+          decoration: pw.BoxDecoration(
+            color: PdfColor.fromHex('#F4F7FB'),
+            borderRadius: pw.BorderRadius.circular(6),
+            border: pw.Border.all(color: PdfColor.fromHex('#D9E2EC')),
+          ),
+          child: pw.Column(
+            crossAxisAlignment: pw.CrossAxisAlignment.start,
+            children: [
+              pw.Text(
+                label,
+                style: const pw.TextStyle(
+                  fontSize: 8,
+                  color: PdfColors.grey700,
+                ),
+              ),
+              pw.SizedBox(height: 4),
+              pw.Text(
+                value,
+                style: pw.TextStyle(
+                  fontSize: 12,
+                  fontWeight: pw.FontWeight.bold,
+                  color: PdfColor.fromHex('#1769AA'),
+                ),
+              ),
+            ],
+          ),
+        ),
+      );
+    }
+
+    pdf.addPage(
+      pw.MultiPage(
+        pageFormat: PdfPageFormat.a4,
+        margin: const pw.EdgeInsets.all(28),
+        build: (pw.Context context) {
+          return [
+            pw.Row(
+              mainAxisAlignment: pw.MainAxisAlignment.spaceBetween,
+              crossAxisAlignment: pw.CrossAxisAlignment.end,
+              children: [
+                pw.Column(
+                  crossAxisAlignment: pw.CrossAxisAlignment.start,
+                  children: [
+                    pw.Text(
+                      'SHOECLEAN POS',
+                      style: pw.TextStyle(
+                        fontSize: 20,
+                        fontWeight: pw.FontWeight.bold,
+                        color: PdfColor.fromHex('#1769AA'),
+                      ),
+                    ),
+                    pw.Text(
+                      'Laporan Penjualan & Ringkasan Transaksi',
+                      style: const pw.TextStyle(
+                        fontSize: 10,
+                        color: PdfColors.grey700,
+                      ),
+                    ),
+                  ],
+                ),
+                pw.Text(
+                  'Dicetak: ${formatDateShort(now)} ${twoDigits(now.hour)}:${twoDigits(now.minute)}',
+                  style: const pw.TextStyle(
+                    fontSize: 9,
+                    color: PdfColors.grey700,
+                  ),
+                ),
+              ],
+            ),
+            pw.SizedBox(height: 12),
+            pw.Divider(thickness: 1, color: PdfColor.fromHex('#1769AA')),
+            pw.SizedBox(height: 14),
+            pw.Row(
+              children: [
+                summaryBox('Total Pendapatan', formatRupiah(totalIncome)),
+                pw.SizedBox(width: 8),
+                summaryBox('Total Transaksi', '${transactions.length}'),
+                pw.SizedBox(width: 8),
+                summaryBox('Pesanan Aktif', '$activeOrders'),
+                pw.SizedBox(width: 8),
+                summaryBox('Selesai / Diambil', '$completedOrders'),
+              ],
+            ),
+            pw.SizedBox(height: 20),
+            pw.Text(
+              'Ringkasan per Layanan',
+              style: pw.TextStyle(
+                fontSize: 13,
+                fontWeight: pw.FontWeight.bold,
+              ),
+            ),
+            pw.SizedBox(height: 8),
+            pw.TableHelper.fromTextArray(
+              headers: const [
+                'Layanan',
+                'Harga Satuan',
+                'Jumlah Order',
+                'Pendapatan',
+              ],
+              data: serviceRows,
+              headerStyle: pw.TextStyle(
+                fontSize: 9,
+                fontWeight: pw.FontWeight.bold,
+                color: PdfColors.white,
+              ),
+              headerDecoration: pw.BoxDecoration(
+                color: PdfColor.fromHex('#1769AA'),
+              ),
+              cellStyle: const pw.TextStyle(fontSize: 9),
+              cellPadding: const pw.EdgeInsets.all(6),
+            ),
+            pw.SizedBox(height: 20),
+            pw.Text(
+              'Daftar Transaksi',
+              style: pw.TextStyle(
+                fontSize: 13,
+                fontWeight: pw.FontWeight.bold,
+              ),
+            ),
+            pw.SizedBox(height: 8),
+            if (txRows.isEmpty)
+              pw.Text(
+                'Belum ada transaksi tercatat.',
+                style: const pw.TextStyle(
+                  fontSize: 10,
+                  color: PdfColors.grey700,
+                ),
+              )
+            else
+              pw.TableHelper.fromTextArray(
+                headers: const [
+                  'Tanggal',
+                  'Pelanggan',
+                  'Layanan',
+                  'Qty',
+                  'Bayar',
+                  'Status',
+                  'Total',
+                ],
+                data: txRows,
+                headerStyle: pw.TextStyle(
+                  fontSize: 8.5,
+                  fontWeight: pw.FontWeight.bold,
+                  color: PdfColors.white,
+                ),
+                headerDecoration: pw.BoxDecoration(
+                  color: PdfColor.fromHex('#1769AA'),
+                ),
+                cellStyle: const pw.TextStyle(fontSize: 8.5),
+                cellPadding: const pw.EdgeInsets.all(5),
+              ),
+          ];
+        },
+      ),
+    );
+
+    return pdf;
+  }
+
+  Future<void> exportReportPdf(
+    List<Map<String, dynamic>> transactions, {
+    required bool printPreview,
+  }) async {
+    try {
+      final pdf = await buildReportPdf(transactions);
+      final now = DateTime.now();
+      final filename =
+          'Laporan_ShoeClean_${now.year}-${twoDigits(now.month)}-${twoDigits(now.day)}.pdf';
+
+      if (printPreview) {
+        await Printing.layoutPdf(
+          name: filename,
+          onLayout: (PdfPageFormat format) async => pdf.save(),
+        );
+      } else {
+        final bytes = await pdf.save();
+        await Printing.sharePdf(
+          bytes: bytes,
+          filename: filename,
+        );
+      }
+    } catch (e) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text('Gagal mengekspor laporan PDF: $e'),
           backgroundColor: Colors.red,
         ),
       );
@@ -1150,12 +1390,8 @@ class _MainPageState extends State<MainPage> {
     final DateTime date = parseDate(item['date'] ?? item['createdAt']);
     final int total = (item['total'] as num?)?.toInt() ?? 0;
 
-    final String tanggal = '${twoDigits(date.day)}/'
-        '${twoDigits(date.month)}/'
-        '${date.year}';
-
-    final String waktu = '${twoDigits(date.hour)}:'
-        '${twoDigits(date.minute)}';
+    final String tanggal = formatDateShort(date);
+    final String waktu = '${twoDigits(date.hour)}:${twoDigits(date.minute)}';
 
     showDialog(
       context: context,
@@ -1573,6 +1809,34 @@ class _MainPageState extends State<MainPage> {
               fontSize: 24,
               fontWeight: FontWeight.bold,
             ),
+          ),
+          const SizedBox(height: 14),
+          Wrap(
+            spacing: 10,
+            runSpacing: 10,
+            children: [
+              ElevatedButton.icon(
+                onPressed: isLoading
+                    ? null
+                    : () => exportReportPdf(transactions, printPreview: false),
+                icon: const Icon(Icons.download),
+                label: const Text('Download Laporan PDF'),
+                style: ElevatedButton.styleFrom(
+                  backgroundColor: primaryColor,
+                  foregroundColor: Colors.white,
+                ),
+              ),
+              OutlinedButton.icon(
+                onPressed: isLoading
+                    ? null
+                    : () => exportReportPdf(transactions, printPreview: true),
+                icon: const Icon(Icons.print),
+                label: const Text('Cetak Laporan'),
+                style: OutlinedButton.styleFrom(
+                  foregroundColor: primaryColor,
+                ),
+              ),
+            ],
           ),
           const SizedBox(height: 20),
           statisticCard(
