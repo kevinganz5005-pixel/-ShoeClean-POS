@@ -77,6 +77,7 @@ class _MainPageState extends State<MainPage> {
 
   String searchQuery = '';
   String selectedStatusFilter = 'Semua';
+  String selectedReportPeriod = 'Semua';
 
   final List<ShoeService> services = const [
     ShoeService(
@@ -154,6 +155,30 @@ class _MainPageState extends State<MainPage> {
           name.contains(query) ||
           phone.contains(query) ||
           service.contains(query);
+    }).toList();
+  }
+
+  List<Map<String, dynamic>> filterByReportPeriod(
+    List<Map<String, dynamic>> transactions,
+  ) {
+    if (selectedReportPeriod == 'Semua') return transactions;
+
+    final now = DateTime.now();
+    final todayStart = DateTime(now.year, now.month, now.day);
+
+    return transactions.where((item) {
+      final date = parseDate(item['date'] ?? item['createdAt']);
+      if (selectedReportPeriod == 'Hari Ini') {
+        return !date.isBefore(todayStart);
+      }
+      if (selectedReportPeriod == '7 Hari') {
+        final sevenDaysAgo = todayStart.subtract(const Duration(days: 6));
+        return !date.isBefore(sevenDaysAgo);
+      }
+      if (selectedReportPeriod == 'Bulan Ini') {
+        return date.year == now.year && date.month == now.month;
+      }
+      return true;
     }).toList();
   }
 
@@ -446,7 +471,7 @@ class _MainPageState extends State<MainPage> {
                       ),
                     ),
                     pw.Text(
-                      'Laporan Penjualan & Ringkasan Transaksi',
+                      'Laporan Penjualan • Periode: $selectedReportPeriod',
                       style: const pw.TextStyle(
                         fontSize: 10,
                         color: PdfColors.grey700,
@@ -516,7 +541,7 @@ class _MainPageState extends State<MainPage> {
             pw.SizedBox(height: 8),
             if (txRows.isEmpty)
               pw.Text(
-                'Belum ada transaksi tercatat.',
+                'Belum ada transaksi tercatat pada periode ini.',
                 style: const pw.TextStyle(
                   fontSize: 10,
                   color: PdfColors.grey700,
@@ -560,8 +585,10 @@ class _MainPageState extends State<MainPage> {
     try {
       final pdf = await buildReportPdf(transactions);
       final now = DateTime.now();
+      final periodSlug =
+          selectedReportPeriod.toLowerCase().replaceAll(' ', '_');
       final filename =
-          'Laporan_ShoeClean_${now.year}-${twoDigits(now.month)}-${twoDigits(now.day)}.pdf';
+          'Laporan_ShoeClean_${periodSlug}_${now.year}-${twoDigits(now.month)}-${twoDigits(now.day)}.pdf';
 
       if (printPreview) {
         await Printing.layoutPdf(
@@ -651,6 +678,220 @@ class _MainPageState extends State<MainPage> {
           isSaving = false;
         });
       }
+    }
+  }
+
+  // DIALOG EDIT TRANSAKSI
+  Future<void> showEditTransactionDialog(Map<String, dynamic> item) async {
+    final docId = (item['docId'] ?? item['id'] ?? '').toString();
+    final editName = TextEditingController(text: '${item['name'] ?? ''}');
+    final editPhone = TextEditingController(text: '${item['phone'] ?? ''}');
+    final editQty = TextEditingController(text: '${item['quantity'] ?? 1}');
+
+    final currentServiceName = '${item['service'] ?? services.first.name}';
+    int editServiceIndex = services.indexWhere(
+      (s) => s.name == currentServiceName,
+    );
+    if (editServiceIndex < 0) editServiceIndex = 0;
+
+    String editPayment = '${item['payment'] ?? 'Cash'}';
+    if (!['Cash', 'Transfer', 'QRIS'].contains(editPayment)) {
+      editPayment = 'Cash';
+    }
+
+    String editStatus = '${item['status'] ?? 'Diproses'}';
+    if (!['Diproses', 'Selesai', 'Diambil'].contains(editStatus)) {
+      editStatus = 'Diproses';
+    }
+
+    final saved = await showDialog<bool>(
+      context: context,
+      builder: (context) {
+        return StatefulBuilder(
+          builder: (context, setDialogState) {
+            final qty = int.tryParse(editQty.text) ?? 0;
+            final total = services[editServiceIndex].price * qty;
+
+            return AlertDialog(
+              title: const Text('Edit Transaksi'),
+              content: SingleChildScrollView(
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    TextField(
+                      controller: editName,
+                      decoration: const InputDecoration(
+                        labelText: 'Nama Pelanggan',
+                        border: OutlineInputBorder(),
+                      ),
+                    ),
+                    const SizedBox(height: 12),
+                    TextField(
+                      controller: editPhone,
+                      keyboardType: TextInputType.phone,
+                      decoration: const InputDecoration(
+                        labelText: 'Nomor Telepon',
+                        border: OutlineInputBorder(),
+                      ),
+                    ),
+                    const SizedBox(height: 12),
+                    DropdownButtonFormField<int>(
+                      key: ValueKey('edit_service_$editServiceIndex'),
+                      initialValue: editServiceIndex,
+                      decoration: const InputDecoration(
+                        labelText: 'Layanan',
+                        border: OutlineInputBorder(),
+                      ),
+                      items: List.generate(services.length, (i) {
+                        return DropdownMenuItem(
+                          value: i,
+                          child: Text(
+                            '${services[i].name} (${formatRupiah(services[i].price)})',
+                          ),
+                        );
+                      }),
+                      onChanged: (value) {
+                        if (value != null) {
+                          setDialogState(() {
+                            editServiceIndex = value;
+                          });
+                        }
+                      },
+                    ),
+                    const SizedBox(height: 12),
+                    TextField(
+                      controller: editQty,
+                      keyboardType: TextInputType.number,
+                      onChanged: (_) => setDialogState(() {}),
+                      decoration: const InputDecoration(
+                        labelText: 'Jumlah Sepatu',
+                        border: OutlineInputBorder(),
+                      ),
+                    ),
+                    const SizedBox(height: 12),
+                    DropdownButtonFormField<String>(
+                      key: ValueKey('edit_payment_$editPayment'),
+                      initialValue: editPayment,
+                      decoration: const InputDecoration(
+                        labelText: 'Metode Pembayaran',
+                        border: OutlineInputBorder(),
+                      ),
+                      items: ['Cash', 'Transfer', 'QRIS']
+                          .map(
+                            (v) => DropdownMenuItem(value: v, child: Text(v)),
+                          )
+                          .toList(),
+                      onChanged: (value) {
+                        if (value != null) {
+                          setDialogState(() {
+                            editPayment = value;
+                          });
+                        }
+                      },
+                    ),
+                    const SizedBox(height: 12),
+                    DropdownButtonFormField<String>(
+                      key: ValueKey('edit_status_$editStatus'),
+                      initialValue: editStatus,
+                      decoration: const InputDecoration(
+                        labelText: 'Status',
+                        border: OutlineInputBorder(),
+                      ),
+                      items: ['Diproses', 'Selesai', 'Diambil']
+                          .map(
+                            (v) => DropdownMenuItem(value: v, child: Text(v)),
+                          )
+                          .toList(),
+                      onChanged: (value) {
+                        if (value != null) {
+                          setDialogState(() {
+                            editStatus = value;
+                          });
+                        }
+                      },
+                    ),
+                    const SizedBox(height: 14),
+                    Text(
+                      'Total baru: ${formatRupiah(total)}',
+                      style: const TextStyle(
+                        fontWeight: FontWeight.bold,
+                        color: primaryColor,
+                        fontSize: 15,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              actions: [
+                TextButton(
+                  onPressed: () => Navigator.pop(context, false),
+                  child: const Text('Batal'),
+                ),
+                ElevatedButton(
+                  onPressed: () async {
+                    final name = editName.text.trim();
+                    final phone = editPhone.text.trim();
+                    final parsedQty = int.tryParse(editQty.text) ?? 0;
+
+                    if (name.isEmpty || phone.isEmpty || parsedQty <= 0) {
+                      ScaffoldMessenger.of(context).showSnackBar(
+                        const SnackBar(
+                          content: Text('Mohon lengkapi data yang valid.'),
+                        ),
+                      );
+                      return;
+                    }
+
+                    final newTotal =
+                        services[editServiceIndex].price * parsedQty;
+
+                    try {
+                      await transactionsRef.doc(docId).update({
+                        'name': name,
+                        'phone': phone,
+                        'service': services[editServiceIndex].name,
+                        'quantity': parsedQty,
+                        'total': newTotal,
+                        'payment': editPayment,
+                        'status': editStatus,
+                      });
+                      if (!context.mounted) return;
+                      Navigator.pop(context, true);
+                    } catch (e) {
+                      if (!context.mounted) return;
+                      ScaffoldMessenger.of(context).showSnackBar(
+                        SnackBar(
+                          content: Text('Gagal memperbarui transaksi: $e'),
+                          backgroundColor: Colors.red,
+                        ),
+                      );
+                    }
+                  },
+                  style: ElevatedButton.styleFrom(
+                    backgroundColor: primaryColor,
+                    foregroundColor: Colors.white,
+                  ),
+                  child: const Text('Simpan'),
+                ),
+              ],
+            );
+          },
+        );
+      },
+    );
+
+    editName.dispose();
+    editPhone.dispose();
+    editQty.dispose();
+
+    if (saved == true && mounted) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('Transaksi berhasil diperbarui!'),
+          backgroundColor: Colors.green,
+        ),
+      );
     }
   }
 
@@ -1704,7 +1945,9 @@ class _MainPageState extends State<MainPage> {
                                           ),
                                           PopupMenuButton<String>(
                                             onSelected: (value) {
-                                              if (value == 'Hapus') {
+                                              if (value == 'Edit') {
+                                                showEditTransactionDialog(item);
+                                              } else if (value == 'Hapus') {
                                                 confirmDeleteTransaction(item);
                                               } else {
                                                 updateTransactionStatus(
@@ -1714,6 +1957,11 @@ class _MainPageState extends State<MainPage> {
                                               }
                                             },
                                             itemBuilder: (context) => const [
+                                              PopupMenuItem(
+                                                value: 'Edit',
+                                                child: Text('Edit Transaksi'),
+                                              ),
+                                              PopupMenuDivider(),
                                               PopupMenuItem(
                                                 value: 'Diproses',
                                                 child: Text('Diproses'),
@@ -1790,13 +2038,15 @@ class _MainPageState extends State<MainPage> {
     List<Map<String, dynamic>> transactions,
     bool isLoading,
   ) {
-    final totalIncome = calculateTotalIncome(transactions);
-    final completed = transactions
+    final periodTx = filterByReportPeriod(transactions);
+    final totalIncome = calculateTotalIncome(periodTx);
+    final completed = periodTx
         .where(
           (item) =>
               item['status'] == 'Selesai' || item['status'] == 'Diambil',
         )
         .length;
+    const periods = ['Semua', 'Hari Ini', '7 Hari', 'Bulan Ini'];
 
     return SingleChildScrollView(
       padding: const EdgeInsets.all(18),
@@ -1810,6 +2060,33 @@ class _MainPageState extends State<MainPage> {
               fontWeight: FontWeight.bold,
             ),
           ),
+          const SizedBox(height: 12),
+          SingleChildScrollView(
+            scrollDirection: Axis.horizontal,
+            child: Row(
+              children: periods.map((period) {
+                final isSelected = selectedReportPeriod == period;
+                return Padding(
+                  padding: const EdgeInsets.only(right: 8),
+                  child: ChoiceChip(
+                    label: Text(period),
+                    selected: isSelected,
+                    selectedColor: primaryColor.withValues(alpha: 0.15),
+                    labelStyle: TextStyle(
+                      color: isSelected ? primaryColor : Colors.black87,
+                      fontWeight:
+                          isSelected ? FontWeight.bold : FontWeight.normal,
+                    ),
+                    onSelected: (_) {
+                      setState(() {
+                        selectedReportPeriod = period;
+                      });
+                    },
+                  ),
+                );
+              }).toList(),
+            ),
+          ),
           const SizedBox(height: 14),
           Wrap(
             spacing: 10,
@@ -1818,7 +2095,7 @@ class _MainPageState extends State<MainPage> {
               ElevatedButton.icon(
                 onPressed: isLoading
                     ? null
-                    : () => exportReportPdf(transactions, printPreview: false),
+                    : () => exportReportPdf(periodTx, printPreview: false),
                 icon: const Icon(Icons.download),
                 label: const Text('Download Laporan PDF'),
                 style: ElevatedButton.styleFrom(
@@ -1829,7 +2106,7 @@ class _MainPageState extends State<MainPage> {
               OutlinedButton.icon(
                 onPressed: isLoading
                     ? null
-                    : () => exportReportPdf(transactions, printPreview: true),
+                    : () => exportReportPdf(periodTx, printPreview: true),
                 icon: const Icon(Icons.print),
                 label: const Text('Cetak Laporan'),
                 style: OutlinedButton.styleFrom(
@@ -1840,7 +2117,7 @@ class _MainPageState extends State<MainPage> {
           ),
           const SizedBox(height: 20),
           statisticCard(
-            'Total Pendapatan',
+            'Total Pendapatan ($selectedReportPeriod)',
             isLoading ? '...' : formatRupiah(totalIncome),
             Icons.payments,
             Colors.green,
@@ -1848,7 +2125,7 @@ class _MainPageState extends State<MainPage> {
           const SizedBox(height: 12),
           statisticCard(
             'Total Transaksi',
-            isLoading ? '...' : '${transactions.length}',
+            isLoading ? '...' : '${periodTx.length}',
             Icons.receipt,
             Colors.blue,
           ),
@@ -1869,7 +2146,7 @@ class _MainPageState extends State<MainPage> {
           ),
           const SizedBox(height: 10),
           ...services.map((service) {
-            final count = transactions
+            final count = periodTx
                 .where((item) => item['service'] == service.name)
                 .length;
 
